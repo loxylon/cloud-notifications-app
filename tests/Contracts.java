@@ -102,6 +102,26 @@ public class Contracts {
         Monitor.reconcile(data, project, row("1", "failed"), 7);
         check(data.getJSONArray("outbox").length() == 2, "no terminal repeats");
         check(project.getJSONObject("jobs").length() == 2, "history persists missing jobs");
+        JSONObject timed = new JSONObject().put("id", "timed-project").put("name", "Timed");
+        JSONObject timedData = new JSONObject().put("outbox", new JSONArray());
+        Monitor.reconcile(timedData, timed, row("historic", "completed"), 1000);
+        JSONArray recent = row("fast", "failed"); recent.getJSONObject(0).put("changedAt", 1500);
+        Monitor.reconcile(timedData, timed, recent, 2000);
+        check(timedData.getJSONArray("outbox").length() == 1, "new short-lived failed job between polls alerts");
+        Monitor.reconcile(timedData, timed, recent, 3000);
+        check(timedData.getJSONArray("outbox").length() == 1, "short-lived terminal job does not repeat");
+        JSONArray historical = row("old-arrival", "completed"); historical.getJSONObject(0).put("changedAt", 500);
+        Monitor.reconcile(timedData, timed, historical, 4000);
+        check(timedData.getJSONArray("outbox").length() == 1, "historical terminal job arriving later is silent");
+        JSONArray newRun = row("new-run", "running"); newRun.getJSONObject(0).put("changedAt", 4500);
+        Monitor.reconcile(timedData, timed, newRun, 5000);
+        check(timedData.getJSONArray("outbox").length() == 2, "new running job after baseline alerts");
+        Monitor.reconcile(timedData, timed, row("no-clock", "failed"), 6000);
+        check(timedData.getJSONArray("outbox").length() == 2, "unseen terminal with no timestamp stays silent");
+        check(CloudJobs.changedAt(new JSONObject().put("status_updated_at", "2026-11-26T21:00:00+03:00"))
+                == CloudJobs.changedAt(new JSONObject().put("updated_dt", "2026-11-26T18:00:00Z")), "timestamp timezone normalization");
+        check(CloudJobs.changedAt(new JSONObject().put("status_updated_at", "invalid")) == 0, "invalid timestamp stays unknown");
+
         JSONObject projectB = new JSONObject().put("id", "project-b").put("name", "Project B");
         Monitor.reconcile(data, projectB, row("1", "queued"), 8);
         Monitor.reconcile(data, projectB, row("1", "completed"), 9);

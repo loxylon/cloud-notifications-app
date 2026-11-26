@@ -1,0 +1,5 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ru.loxylon.mlwatch.smoke">
+    <application android:label="ML Watch platform checks" />
+    <instrumentation android:name="ru.loxylon.mlwatch.smoke.AndroidSmoke"
+        android:targetPackage="ru.loxylon.mlwatch" />
+</manifest>

@@ -11,7 +11,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
 
-/** Configurable read-only JSON endpoint. No Cloud.ru API routes are assumed. */
+/** HTTPS transport and compatibility adapter for existing JSON projects. */
 final class Api {
     static final int MAX_BYTES = 8 * 1024 * 1024;
     static final class Failure extends Exception {

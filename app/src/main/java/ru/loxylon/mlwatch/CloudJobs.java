@@ -101,7 +101,7 @@ final class CloudJobs {
                 result.put(new JSONObject().put("id", id).put("serverName", name)
                         .put("name", description.isEmpty() ? name : description.split("\\R", 2)[0])
                         .put("status", Status.normalize(raw)).put("raw", raw)
-                        .put("updated", source.optString("status_updated_at", "")));
+                        .put("changedAt", changedAt(source)));
                 added++;
             }
             // The schema does not define count as total versus page size. Exhaust the offset pages.
@@ -109,6 +109,14 @@ final class CloudJobs {
             if (added == 0) throw new Api.Failure("MLSpace повторяет страницу списка джоб", 0);
         }
         throw new Api.Failure("Список превышает 100 страниц · уточните фильтр автора", 0);
+    }
+    static long changedAt(JSONObject source) {
+        for (String field : new String[]{"status_updated_at", "updated_dt", "completed_dt", "created_dt"}) {
+            if (source.isNull(field)) continue;
+            try { return java.time.OffsetDateTime.parse(source.getString(field)).toInstant().toEpochMilli(); }
+            catch (Exception ignored) { /* A missing or malformed timestamp cannot establish a new event. */ }
+        }
+        return 0;
     }
     private static String encode(String value) throws Exception { return URLEncoder.encode(value, "UTF-8"); }
 }

@@ -50,6 +50,10 @@ final class Monitor {
         }
     }
     static void reconcile(JSONObject data, JSONObject p, JSONArray rows, long now) throws Exception {
+        boolean baseline = p.optLong("last") == 0;
+        long monitorSince = p.optLong("monitorSince", p.optLong("last"));
+        if (baseline) monitorSince = now;
+        p.put("monitorSince", monitorSince);
         JSONObject cache = p.optJSONObject("jobs");
         if (cache == null) cache = new JSONObject();
         for (int j = 0; j < rows.length(); j++) {
@@ -60,7 +64,9 @@ final class Monitor {
             String status = row.getString("status");
             // Unknown intermediate provider states preserve the last understood state.
             String knownPrevious = old == null ? null : old.optString("known", previous);
-            if (Status.alert(knownPrevious, status)) {
+            boolean newObservedEvent = !baseline && old == null && row.optLong("changedAt") > monitorSince
+                    && (status.equals("running") || status.equals("completed") || status.equals("failed"));
+            if (Status.alert(knownPrevious, status) || newObservedEvent) {
                 int seq = data.optInt("sequence", 0) + 1;
                 data.put("sequence", seq);
                 data.getJSONArray("outbox").put(new JSONObject()
@@ -94,7 +100,8 @@ final class Monitor {
             String status = event.getString("status");
             String name = event.getString("name");
             if (name.length() > 48) name = name.substring(0, 45) + "…";
-            Intent intent = new Intent(c, MainActivity.class).putExtra("projectId", event.getString("projectId"));
+            Intent intent = new Intent(c, MainActivity.class).putExtra("projectId", event.getString("projectId"))
+                    .putExtra("history", !status.equals("running"));
             PendingIntent open = PendingIntent.getActivity(c, event.getInt("sequence"), intent,
                     PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             Notification notification = new Notification.Builder(c, status)

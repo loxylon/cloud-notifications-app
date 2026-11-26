@@ -48,6 +48,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         selected = getIntent().getStringExtra("projectId");
+        history = getIntent().getBooleanExtra("history", false);
         if (state != null) {
             selected = state.getString("selected");
             history = state.getBoolean("history");
@@ -390,7 +391,7 @@ public final class MainActivity extends Activity {
             JSONArray configs = new JSONArray();
             for (int i = 0; i < projects.length(); i++) {
                 JSONObject p = new JSONObject(projects.getJSONObject(i).toString());
-                for (String key : new String[]{"jobs", "next", "last", "error", "failures"}) p.remove(key);
+                for (String key : new String[]{"jobs", "next", "last", "error", "failures", "monitorSince"}) p.remove(key);
                 configs.put(p);
             }
             JSONObject backup = new JSONObject().put("version", 1).put("theme", fresh.optInt("theme")).put("projects", configs);
