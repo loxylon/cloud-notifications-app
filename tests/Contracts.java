@@ -31,6 +31,7 @@ public class Contracts {
         return new JSONArray().put(new JSONObject().put("id", id).put("name", "training-" + id).put("status", status));
     }
     static String response, nextResponse;
+    static String logResponse = "epoch=1 loss=0.2\n{\"epoch\":2}\nОбучение завершено\n";
     static int code = 200, requests;
     static int authCalls, cloudCalls, cloudCode = 200, unauthorizedCount;
     static boolean rejectAuth, cloudError, shortToken;
@@ -60,6 +61,7 @@ public class Contracts {
         public String getHeaderField(String name) { return name.equals("Retry-After") ? "120" : null; }
         public ByteArrayInputStream getInputStream() {
             if (url.getHost().equals("api.ai.cloud.ru")) {
+                if (url.getPath().endsWith("/logs")) return new ByteArrayInputStream(logResponse.getBytes(StandardCharsets.UTF_8));
                 String json;
                 if (url.getPath().endsWith("service_auth")) {
                     try {
@@ -167,6 +169,7 @@ public class Contracts {
         config.put("interval", 1);
         rejects(() -> Api.validate(config), "too frequent polling rejected");
         cloudContracts();
+        refreshContracts();
         System.out.println("PASS · " + count + " contract assertions");
     }
     static JSONObject cloudRow(String id, String status) throws Exception {
@@ -237,6 +240,58 @@ public class Contracts {
         String[] inputs = {"Pending", "Running", "Completing", "Completed", "Succeeded", "Failed", "Restarting", "Terminated", "Terminating", "Deleted", "Stopped"};
         String[] outputs = {"queued", "running", "running", "completed", "completed", "failed", "queued", "cancelled", "cancelled", "cancelled", "cancelled"};
         for (int i = 0; i < inputs.length; i++) check(Status.normalize(inputs[i]).equals(outputs[i]), "MLSpace status " + inputs[i]);
+    }
+
+    static void refreshContracts() throws Exception {
+        JSONObject p = new JSONObject().put("id", "logs-project").put("provider", "mlspace")
+                .put("name", "Logs").put("apiKey", "fixture-key").put("workspaceId", "fixture-workspace")
+                .put("clientId", "fixture-client").put("clientSecret", "fixture-secret")
+                .put("region", "SR003").put("interval", 5);
+        Api.validate(p);
+        check(p.getInt("interval") == 5, "five-minute interval accepted");
+        p.put("interval", 4);
+        rejects(() -> Api.validate(p), "sub-five-minute interval rejected");
+        p.put("interval", 5).put("next", 10000);
+        check(!Monitor.due(p, 5000, false), "automatic poll respects configured interval");
+        check(Monitor.due(p, 5000, true), "manual pull bypasses interval");
+        p.put("enabled", false);
+        check(!Monitor.due(p, 20000, false), "paused project stays paused automatically");
+        check(Monitor.due(p, 5000, true), "manual poll supports paused projects");
+        p.put("retryAfter", 15000);
+        check(!Monitor.due(p, 5000, true), "forced poll respects server Retry-After");
+        check(Monitor.due(p, 15001, true), "manual poll resumes after server delay");
+        JSONObject profiles = new JSONObject().put("projects", new JSONArray().put(p));
+        check(PollService.cadence(profiles) == 900000, "paused fast profile does not increase background cadence");
+        p.put("enabled", true);
+        check(PollService.cadence(profiles) == 300000, "background cadence supports five minutes");
+        p.put("interval", 30);
+        check(PollService.cadence(profiles) == 900000, "ordinary profiles retain fifteen-minute background cadence");
+        p.put("interval", 5);
+        String boundary = new String(new char[32767]).replace('\0', 'x') + "😀" + "next";
+        check((LogsActivity.pageText(boundary, 0) + LogsActivity.pageText(boundary, 1)).equals(boundary), "log paging preserves surrogate pairs");
+        check(LogsActivity.pageText("", 0).isEmpty(), "empty log page supported");
+        String log = CloudJobs.logs(p, "job /?name", 500);
+        check(log.equals(logResponse), "plain UTF-8 logs preserve lines and JSON-looking text");
+        Connection request = cloudRequests.get(cloudRequests.size() - 1);
+        check(request.getURL().getPath().endsWith("/job%20%2F%3Fname/logs"), "job name safely encoded as path segment");
+        check(request.getURL().getQuery().equals("region=SR003&tail=500&verbose=true"), "documented log query parameters");
+        check(request.getRequestProperty("Accept").equals("text/plain"), "plain text accepted for log endpoint");
+        check(request.getRequestProperty("x-workspace-id").equals("fixture-workspace"), "log endpoint receives workspace header");
+        int cachedAuth = authCalls;
+        CloudJobs.logs(p, "job-name", 0);
+        check(authCalls == cachedAuth, "logs reuse cached Bearer token");
+        unauthorizedCount = 1;
+        check(CloudJobs.logs(p, "job-name", 100).equals(logResponse), "logs refresh expired session once");
+        check(authCalls == cachedAuth + 1, "single log token refresh");
+        unauthorizedCount = 3;
+        rejects(() -> CloudJobs.logs(p, "job-name", 100), "log authentication failure remains bounded");
+        unauthorizedCount = 0; cloudCode = 429;
+        try { CloudJobs.logs(p, "job-name", 100); throw new AssertionError(); }
+        catch (Api.Failure e) { check(e.retryAfter == 120000, "log rate limit reaches caller"); }
+        cloudCode = 200;
+        rejects(() -> CloudJobs.logs(p, "", 100), "missing log job name rejected");
+        rejects(() -> CloudJobs.logs(p, "job", -1), "negative log tail rejected");
+        rejects(() -> Api.readLimited(new ByteArrayInputStream(new byte[Api.MAX_BYTES + 1])), "oversized log response rejected");
     }
 
 }

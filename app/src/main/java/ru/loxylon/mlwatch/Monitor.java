@@ -15,6 +15,13 @@ final class Monitor {
     static final ExecutorService IO = Executors.newSingleThreadExecutor();
     static final Object LOCK = new Object();
     static void poll(Context c) throws Exception {
+        poll(c, null, false);
+    }
+    static boolean due(JSONObject p, long now, boolean force) {
+        return (force || p.optBoolean("enabled", true)) && now >= p.optLong("retryAfter")
+                && (force || now >= p.optLong("next"));
+    }
+    static void poll(Context c, String projectId, boolean force) throws Exception {
         // The shared lock also serializes edits and imports against in-flight requests.
         synchronized (LOCK) {
             JSONObject data = Store.read(c);
@@ -23,7 +30,8 @@ final class Monitor {
                 if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
                 JSONObject p = projects.getJSONObject(i);
                 long now = System.currentTimeMillis();
-                if (!p.optBoolean("enabled", true) || now < p.optLong("next", 0)) continue;
+                if (projectId != null && !projectId.equals(p.getString("id"))) continue;
+                if (!due(p, now, force)) continue;
                 // Persist the reservation before I/O to respect the interval across process death.
                 long interval = p.getInt("interval") * 60000L;
                 p.put("next", now + interval);
@@ -37,6 +45,7 @@ final class Monitor {
                     int failures = Math.min(10, p.optInt("failures") + 1);
                     long backoff = Math.min(21600000L, interval * (1L << Math.min(5, failures - 1)));
                     long retry = e instanceof Api.Failure ? ((Api.Failure) e).retryAfter : 0;
+                    p.put("retryAfter", retry > 0 ? now + retry : 0);
                     p.put("failures", failures).put("next", now + Math.max(interval, Math.max(backoff, retry)));
                     // Avoid persisting server responses, URLs or exceptions containing credentials.
                     String message = e instanceof Api.Failure ? e.getMessage()
@@ -79,7 +88,7 @@ final class Monitor {
             row.put("seen", now);
             cache.put(id, row);
         }
-        p.put("jobs", cache).put("last", now).put("failures", 0).put("error", "");
+        p.put("jobs", cache).put("last", now).put("failures", 0).put("retryAfter", 0).put("error", "");
     }
     static void createChannels(Context c) {
         NotificationManager manager = c.getSystemService(NotificationManager.class);

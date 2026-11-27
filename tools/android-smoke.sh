@@ -12,8 +12,8 @@ mkdir -p build/android-smoke/classes build/android-smoke/dex
     --manifest tests/android/AndroidManifest.xml -I "$platform" --min-sdk-version 28 --target-sdk-version 35
 java -jar "$tools_dir/ecj.jar" -8 -warn:none -bootclasspath "$platform" \
     -classpath "$build_tools/core-lambda-stubs.jar" -d build/android-smoke/classes tests/android/AndroidSmoke.java
-"$build_tools/d8" --lib "$platform" --min-api 28 --output build/android-smoke/dex \
-    build/android-smoke/classes/ru/loxylon/mlwatch/smoke/AndroidSmoke.class
+find build/android-smoke/classes -name '*.class' > build/android-smoke/classfiles.txt
+"$build_tools/d8" --lib "$platform" --min-api 28 --output build/android-smoke/dex @build/android-smoke/classfiles.txt
 python3 - <<'PY'
 import zipfile
 with zipfile.ZipFile('build/android-smoke/base.apk', 'a') as apk:

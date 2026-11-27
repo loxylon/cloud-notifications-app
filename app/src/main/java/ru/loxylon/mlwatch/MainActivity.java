@@ -17,6 +17,8 @@ import android.text.InputType;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.*;
+import static ru.loxylon.mlwatch.Appearance.THEMES;
+import static ru.loxylon.mlwatch.Appearance.PALETTES;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import java.io.InputStream;
@@ -29,15 +31,12 @@ public final class MainActivity extends Activity {
     private LinearLayout root;
     private JSONObject data;
     private String selected;
-    private boolean history;
+    private boolean history, management, settings;
+    private boolean polling, forcePolling, forceQueued;
+    private String queuedProject, renderedScreen;
+    private RefreshScrollView contentScroll;
     private byte[] pendingExport;
     private final Handler timer = new Handler(Looper.getMainLooper());
-    private static final String[] THEMES = {"Графит", "AMOLED", "Полночь", "Тёмный лес"};
-    private static final int[][] PALETTES = {
-            {0xFF101312, 0xFF1C211F, 0xFFA3E2C4},
-            {0xFF000000, 0xFF151515, 0xFFE0E0E0},
-            {0xFF0D1220, 0xFF192238, 0xFFA8BCFF},
-            {0xFF0C1714, 0xFF172A24, 0xFF9ED6B7}};
     private int bg, card, accent;
     private final int text = 0xFFF0F3F1, muted = 0xFFA7B1AC;
     private final Runnable refresh = new Runnable() {
@@ -52,6 +51,8 @@ public final class MainActivity extends Activity {
         if (state != null) {
             selected = state.getString("selected");
             history = state.getBoolean("history");
+            management = state.getBoolean("management");
+            settings = state.getBoolean("settings");
         }
         Monitor.createChannels(this);
         PollService.schedule(this);
@@ -61,6 +62,8 @@ public final class MainActivity extends Activity {
         super.onSaveInstanceState(state);
         state.putString("selected", selected);
         state.putBoolean("history", history);
+        state.putBoolean("management", management);
+        state.putBoolean("settings", settings);
     }
     @Override public void onResume() { super.onResume(); timer.postDelayed(refresh, 60000); if (data != null) poll(); }
     @Override public void onPause() { super.onPause(); timer.removeCallbacks(refresh); }
@@ -73,8 +76,31 @@ public final class MainActivity extends Activity {
     private void load() {
         async(() -> { data = Store.read(this); }, () -> { render(); poll(); });
     }
-    private void poll() {
-        async(() -> { Monitor.poll(this); data = Store.read(this); }, this::render);
+    private void poll() { update(false, null); }
+    private void refreshNow() { update(true, selected); }
+    private void update(boolean force, String projectId) {
+        if (polling) {
+            if (force && !forcePolling) { forceQueued = true; queuedProject = projectId; render(); }
+            return;
+        }
+        polling = true; forcePolling = force;
+        if (force) render();
+        Monitor.IO.submit(() -> {
+            boolean failed = false;
+            try { Monitor.poll(this, projectId, force); data = Store.read(this); }
+            catch (Exception e) { failed = true; }
+            final boolean error = failed;
+            runOnUiThread(() -> {
+                polling = false; forcePolling = false;
+                if (isDestroyed()) return;
+                render();
+                if (force) Toast.makeText(this, error ? "Не удалось обновить статусы" : "Проверка завершена", Toast.LENGTH_SHORT).show();
+                if (forceQueued) {
+                    String target = queuedProject; forceQueued = false;
+                    update(true, target);
+                }
+            });
+        });
     }
     private int dp(int value) { return (int) (value * getResources().getDisplayMetrics().density); }
     private TextView label(String value, int size, int color) {
@@ -84,9 +110,9 @@ public final class MainActivity extends Activity {
     private void heading(LinearLayout box, String value, int size) {
         TextView title = label(value, size, text); title.setTypeface(null, Typeface.BOLD); box.addView(title);
     }
-    private void button(LinearLayout box, String value, Runnable action) {
+    private Button button(LinearLayout box, String value, Runnable action) {
         Button b = new Button(this); b.setText(value); b.setAllCaps(false); b.setTextColor(accent);
-        b.setMinHeight(dp(48)); b.setOnClickListener(v -> action.run()); box.addView(b);
+        b.setMinHeight(dp(48)); b.setOnClickListener(v -> action.run()); box.addView(b); return b;
     }
     private LinearLayout panel(LinearLayout parent) {
         LinearLayout box = new LinearLayout(this); box.setOrientation(LinearLayout.VERTICAL);
@@ -104,7 +130,13 @@ public final class MainActivity extends Activity {
         int theme = Math.max(0, Math.min(3, data.optInt("theme")));
         bg = PALETTES[theme][0]; card = PALETTES[theme][1]; accent = PALETTES[theme][2];
         getWindow().setStatusBarColor(bg); getWindow().setNavigationBarColor(bg);
-        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(true); scroll.setBackgroundColor(bg);
+        String screen = selected + "/" + history + "/" + management + "/" + settings;
+        int previousY = contentScroll != null && screen.equals(renderedScreen) ? contentScroll.getScrollY() : 0;
+        renderedScreen = screen;
+        RefreshScrollView scroll = new RefreshScrollView(this, accent, this::refreshNow);
+        contentScroll = scroll;
+        scroll.setRefreshEnabled(!management && !settings && !forcePolling && !forceQueued);
+        scroll.setFillViewport(true); scroll.setBackgroundColor(bg);
         root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setPadding(dp(22), dp(20), dp(22), dp(32));
         scroll.addView(root); setContentView(scroll);
         // Android 15 draws edge-to-edge. Apply actual system bar insets on every SDK.
@@ -113,7 +145,15 @@ public final class MainActivity extends Activity {
                     insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom()); return insets;
         });
         scroll.requestApplyInsets();
+        scroll.post(() -> scroll.scrollTo(0, previousY));
+        if (forcePolling || forceQueued) {
+            ProgressBar progress = new ProgressBar(this);
+            root.addView(progress, new LinearLayout.LayoutParams(dp(32), dp(32)));
+            root.addView(label("Обновление статусов…", 14, muted));
+        }
         try {
+            PollService.configure(this, data);
+            if (settings) { settingsScreen(); return; }
             JSONObject p = selected == null ? null : Store.project(data, selected);
             if (p != null) { projectScreen(p); return; }
             selected = null;
@@ -136,34 +176,42 @@ public final class MainActivity extends Activity {
                 heading(box, project.getString("name"), 22);
                 box.addView(label(summary(project), 15, muted));
                 if (!project.optString("error").isEmpty()) box.addView(label(project.getString("error"), 14, Status.color("failed")));
-                button(box, "Открыть", () -> { selected = project.optString("id"); history = false; render(); });
+                button(box, "Открыть", () -> { selected = project.optString("id"); history = false; management = false; render(); });
             }
             button(root, "+ Добавить проект", () -> edit(null));
-            button(root, "Проверить доступные проекты", this::poll);
-            root.addView(label("Проверки соблюдают интервал проекта. Фоновая доставка может задерживаться из-за энергосбережения Android.", 13, muted));
-            button(root, "Тема · " + THEMES[theme], this::chooseTheme);
-            button(root, "Экспорт доступов", this::exportBackup);
-            button(root, "Импорт доступов", () -> {
-                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
-                startActivityForResult(intent, 11);
-            });
-            button(root, "Настройки энергосбережения", () -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                    Uri.parse("package:" + getPackageName()))));
+            button(root, "Обновить сейчас", this::refreshNow);
+            root.addView(label("Потяните список сверху вниз для принудительного обновления. В фоне действует интервал проекта и ограничения Android.", 13, muted));
+            button(root, "Настройки и доступы", () -> { settings = true; render(); });
         } catch (Exception e) { message("Не удалось прочитать проекты"); }
+    }
+    private void settingsScreen() {
+        button(root, "‹ Проекты", () -> { settings = false; render(); });
+        heading(root, "Настройки и доступы", 26);
+        button(root, "Тема · " + THEMES[Math.max(0, Math.min(3, data.optInt("theme")))], this::chooseTheme);
+        button(root, "Экспорт доступов", this::exportBackup);
+        button(root, "Импорт доступов", () -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(intent, 11);
+        });
+        button(root, "Настройки энергосбережения", () -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName()))));
     }
     private String summary(JSONObject p) {
         return (p.optBoolean("enabled", true) ? "Каждые " + p.optInt("interval") + " мин" : "Мониторинг на паузе")
-                + "\nПоследняя проверка · " + time(p.optLong("last"));
+                + "\nПоследняя проверка · " + time(p.optLong("last"))
+                + (p.optLong("retryAfter") > System.currentTimeMillis() ? "\nСервер просит подождать до " + time(p.optLong("retryAfter")) : "");
     }
     private void projectScreen(JSONObject p) throws Exception {
-        button(root, "‹ Проекты", () -> { selected = null; render(); });
+        button(root, "‹ Проекты", () -> { selected = null; management = false; render(); });
         heading(root, p.getString("name"), 28);
         root.addView(label(summary(p), 15, muted));
         root.addView(label("Следующая проверка не раньше · " + time(p.optLong("next")), 13, muted));
         if (!p.optString("error").isEmpty()) root.addView(label(p.getString("error"), 15, Status.color("failed")));
-        button(root, "Изменить подключение", () -> edit(p));
-        if (!p.optString("provider").equals("mlspace")) button(root, "Подключить через MLSpace API", () -> editCloud(p));
-        button(root, p.optBoolean("enabled", true) ? "Приостановить" : "Возобновить", () -> mutateProject(p.optString("id"), current -> current.put("enabled", !current.optBoolean("enabled", true))));
+        LinearLayout tabs = new LinearLayout(this);
+        tabs.setOrientation(LinearLayout.HORIZONTAL); root.addView(tabs);
+        tab(tabs, "Джобы", !management, () -> { management = false; render(); });
+        tab(tabs, "Управление", management, () -> { management = true; render(); });
+        if (management) { managementScreen(p); return; }
         button(root, history ? "Показать активные джобы" : "Все джобы и история", () -> { history = !history; render(); });
         heading(root, history ? "Все джобы" : "Активные джобы", 20);
         JSONObject jobs = p.optJSONObject("jobs");
@@ -185,8 +233,23 @@ public final class MainActivity extends Activity {
             if (!row.optString("serverName").isEmpty()) box.addView(label(row.getString("serverName"), 13, muted));
             box.addView(label("ID · " + row.getString("id"), 12, muted));
             if (row.getString("status").equals("unknown")) box.addView(label("Ответ API · " + row.optString("raw"), 13, muted));
+            if (p.optString("provider").equals("mlspace") && !row.optString("serverName").isEmpty()) {
+                button(box, "Текущие логи", () -> startActivity(new Intent(this, LogsActivity.class)
+                        .putExtra("projectId", p.optString("id")).putExtra("jobId", row.optString("id")).putExtra("theme", data.optInt("theme"))));
+            }
         }
         root.addView(label("История содержит джобы, возвращённые API, и ранее сохранённые записи. Удалённые на сервере записи остаются в локальной истории.", 13, muted));
+    }
+    private void tab(LinearLayout box, String title, boolean active, Runnable action) {
+        Button button = new Button(this); button.setText(title); button.setAllCaps(false);
+        button.setTextColor(active ? accent : muted);
+        button.setOnClickListener(v -> action.run());
+        box.addView(button, new LinearLayout.LayoutParams(0, dp(50), 1));
+    }
+    private void managementScreen(JSONObject p) throws Exception {
+        button(root, "Изменить подключение", () -> edit(p));
+        if (!p.optString("provider").equals("mlspace")) button(root, "Подключить через MLSpace API", () -> editCloud(p));
+        button(root, p.optBoolean("enabled", true) ? "Приостановить" : "Возобновить", () -> mutateProject(p.optString("id"), current -> current.put("enabled", !current.optBoolean("enabled", true))));
         button(root, "Удалить проект", () -> new AlertDialog.Builder(this).setTitle("Удалить проект и локальную историю?")
                 .setMessage("Джобы на сервере сохранятся.").setNegativeButton("Отмена", null)
                 .setPositiveButton("Удалить", (d, w) -> async(() -> {
@@ -197,7 +260,7 @@ public final class MainActivity extends Activity {
                         for (int i = out.length() - 1; i >= 0; i--) if (out.getJSONObject(i).getString("projectId").equals(p.getString("id"))) out.remove(i);
                         Store.write(this, fresh); data = fresh;
                     }
-                }, () -> { selected = null; render(); })).show());
+                }, () -> { selected = null; management = false; render(); })).show()).setTextColor(Status.color("failed"));
     }
     interface ProjectEdit { void apply(JSONObject p) throws Exception; }
     private void mutateProject(String id, ProjectEdit edit) {
@@ -239,7 +302,7 @@ public final class MainActivity extends Activity {
         EditText author = input(form, "Автор джоб · email, необязательно", p.optString("author"), false);
         author.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
         form.addView(label("Укажите email из профиля MLSpace, чтобы видеть свои джобы. Пустое поле показывает доступные джобы всего пространства в выбранном регионе.", 13, muted));
-        EditText interval = input(form, "Интервал проверок, минуты · 15–1440", String.valueOf(p.optInt("interval", 15)), false);
+        EditText interval = input(form, "Интервал проверок, минуты · 5–1440", String.valueOf(p.optInt("interval", 15)), false);
         interval.setInputType(InputType.TYPE_CLASS_NUMBER);
         form.addView(label("Адрес API и поля ответа заполнены автоматически. Приложение обновляет Bearer-токен самостоятельно. Первое чтение проходит без уведомлений.", 13, muted));
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Проект MLSpace")
@@ -261,7 +324,7 @@ public final class MainActivity extends Activity {
                     Api.validate(config);
                     dialog.dismiss();
                     saveCloud(config);
-                } catch (Exception e) { message("Заполните Workspace ID, оба ключа доступа, API Key и интервал от 15 до 1440 минут."); }
+                } catch (Exception e) { message("Заполните Workspace ID, оба ключа доступа, API Key и интервал от 5 до 1440 минут."); }
             });
         });
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -300,7 +363,7 @@ public final class MainActivity extends Activity {
         EditText name = input(form, "Название проекта", p.optString("name"), false);
         EditText url = input(form, "HTTPS URL запроса списка джоб", p.optString("url"), true);
         form.addView(label("Настройки JSON API из предыдущей версии. Переход на MLSpace доступен в карточке проекта.", 13, muted));
-        EditText interval = input(form, "Интервал проверок, минуты · 15–1440", String.valueOf(p.optInt("interval", 15)), false);
+        EditText interval = input(form, "Интервал проверок, минуты · 5–1440", String.valueOf(p.optInt("interval", 15)), false);
         interval.setInputType(InputType.TYPE_CLASS_NUMBER);
         EditText headers = input(form, "Заголовки JSON · например Authorization", p.optString("headers", "{}"), true);
         form.addView(label("Пример структуры заголовков\n{\"Authorization\":\"Bearer ВАШ_ТОКЕН\"}\nИспользуйте способ авторизации из документации API. Токен вводится только на телефоне.", 13, muted));
@@ -348,7 +411,7 @@ public final class MainActivity extends Activity {
                     current.put("error", "").put("next", current.optLong("last") + config.getInt("interval") * 60000L);
                     Store.write(this, fresh); data = fresh;
                 } }, () -> { render(); poll(); });
-            } catch (Exception e) { message("Проверьте URL, JSON и интервал от 15 до 1440 минут."); }
+            } catch (Exception e) { message("Проверьте URL, JSON и интервал от 5 до 1440 минут."); }
         }));
         dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         dialog.show();
@@ -391,7 +454,7 @@ public final class MainActivity extends Activity {
             JSONArray configs = new JSONArray();
             for (int i = 0; i < projects.length(); i++) {
                 JSONObject p = new JSONObject(projects.getJSONObject(i).toString());
-                for (String key : new String[]{"jobs", "next", "last", "error", "failures", "monitorSince"}) p.remove(key);
+                for (String key : new String[]{"jobs", "next", "last", "error", "failures", "monitorSince", "retryAfter"}) p.remove(key);
                 configs.put(p);
             }
             JSONObject backup = new JSONObject().put("version", 1).put("theme", fresh.optInt("theme")).put("projects", configs);
@@ -423,7 +486,7 @@ public final class MainActivity extends Activity {
                 JSONObject p = configs.getJSONObject(i); Api.validate(p);
                 UUID.fromString(p.getString("id"));
                 if (!ids.add(p.getString("id"))) throw new IllegalArgumentException();
-                p.put("jobs", new JSONObject()).put("last", 0).put("next", 0).put("failures", 0).put("error", "");
+                p.put("jobs", new JSONObject()).put("last", 0).put("next", 0).put("failures", 0).put("retryAfter", 0).put("error", "");
             }
             synchronized (Monitor.LOCK) {
                 JSONObject fresh = Store.read(this); JSONArray projects = fresh.getJSONArray("projects");
@@ -439,5 +502,11 @@ public final class MainActivity extends Activity {
         });
     }
     private void message(String value) { new AlertDialog.Builder(this).setMessage(value).setPositiveButton("Понятно", null).show(); }
-    @Override public void onBackPressed() { if (selected != null) { selected = null; render(); } else super.onBackPressed(); }
+    @Override public void onBackPressed() {
+        if (management) management = false;
+        else if (selected != null) selected = null;
+        else if (settings) settings = false;
+        else { super.onBackPressed(); return; }
+        render();
+    }
 }

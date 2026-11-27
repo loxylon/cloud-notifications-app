@@ -41,7 +41,7 @@ final class Api {
         if (p.getString("name").trim().isEmpty()) throw new IllegalArgumentException("Введите название проекта");
         endpoint(p.getString("url"));
         int interval = p.getInt("interval");
-        if (interval < 15 || interval > 1440) throw new IllegalArgumentException("Интервал от 15 до 1440 минут");
+        if (interval < 5 || interval > 1440) throw new IllegalArgumentException("Интервал от 5 до 1440 минут");
         for (String field : new String[]{"idPath", "namePath", "statusPath"}) {
             if (p.getString(field).isEmpty()) throw new IllegalArgumentException("Укажите пути ID, имени и статуса");
         }
@@ -106,11 +106,17 @@ final class Api {
         return request(url, headers, null);
     }
     static Object request(URL url, JSONObject headers, JSONObject body) throws Exception {
+        return new org.json.JSONTokener(new String(exchange(url, headers, body, "application/json"), StandardCharsets.UTF_8)).nextValue();
+    }
+    static String text(URL url, JSONObject headers) throws Exception {
+        return new String(exchange(url, headers, null, "text/plain"), StandardCharsets.UTF_8);
+    }
+    private static byte[] exchange(URL url, JSONObject headers, JSONObject body, String accept) throws Exception {
         HttpsURLConnection c = (HttpsURLConnection) url.openConnection();
         c.setConnectTimeout(15000);
         c.setReadTimeout(20000);
         c.setInstanceFollowRedirects(false);
-        c.setRequestProperty("Accept", "application/json");
+        c.setRequestProperty("Accept", accept);
         Iterator<String> names = headers.keys();
         while (names.hasNext()) { String k = names.next(); c.setRequestProperty(k, headers.getString(k)); }
         try {
@@ -135,7 +141,7 @@ final class Api {
             }
             byte[] bytes;
             try (InputStream in = c.getInputStream()) { bytes = readLimited(in); }
-            return new org.json.JSONTokener(new String(bytes, StandardCharsets.UTF_8)).nextValue();
+            return bytes;
         } finally { c.disconnect(); }
     }
     static byte[] readLimited(InputStream in) throws Exception {
@@ -144,7 +150,8 @@ final class Api {
         byte[] buffer = new byte[8192];
         int n;
         while ((n = in.read(buffer)) != -1) {
-            if (out.size() + n > MAX_BYTES) throw new IllegalArgumentException("Размер превышает 8 МБ");
+            if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+            if (out.size() + n > MAX_BYTES) throw new Failure("Размер превышает 8 МиБ", 0);
             out.write(buffer, 0, n);
         }
         return out.toByteArray();

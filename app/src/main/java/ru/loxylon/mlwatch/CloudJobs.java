@@ -31,7 +31,7 @@ final class CloudJobs {
         if (!Arrays.asList(REGIONS).contains(p.getString("region")))
             throw new IllegalArgumentException("Выберите регион MLSpace");
         int interval = p.getInt("interval");
-        if (interval < 15 || interval > 1440) throw new IllegalArgumentException("Интервал от 15 до 1440 минут");
+        if (interval < 5 || interval > 1440) throw new IllegalArgumentException("Интервал от 5 до 1440 минут");
     }
     private static String fingerprint(JSONObject p) throws Exception {
         JSONArray identity = new JSONArray().put(p.getString("clientId")).put(p.getString("clientSecret"));
@@ -109,6 +109,18 @@ final class CloudJobs {
             if (added == 0) throw new Api.Failure("MLSpace повторяет страницу списка джоб", 0);
         }
         throw new Api.Failure("Список превышает 100 страниц · уточните фильтр автора", 0);
+    }
+    static synchronized String logs(JSONObject p, String jobName, int tail) throws Exception {
+        validate(p);
+        if (jobName.isEmpty() || tail < 0 || tail > 5000) throw new IllegalArgumentException("Неверные параметры лога");
+        URL url = new URL(BASE + "/jobs/" + encode(jobName).replace("+", "%20")
+                + "/logs?region=" + encode(p.getString("region")) + "&tail=" + tail + "&verbose=true");
+        Session session = session(p, false);
+        try { return Api.text(url, headers(p, session)); }
+        catch (Api.Failure e) {
+            if (e.statusCode != 401) throw e;
+            return Api.text(url, headers(p, session(p, true)));
+        }
     }
     static long changedAt(JSONObject source) {
         for (String field : new String[]{"status_updated_at", "updated_dt", "completed_dt", "created_dt"}) {

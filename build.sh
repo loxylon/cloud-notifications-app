@@ -25,7 +25,7 @@ CLEAN
 mkdir -p build/generated build/classes build/dex build/test-classes "$signing_dir"
 "$build_tools/aapt2" compile --dir app/src/main/res -o build/resources.zip
 "$build_tools/aapt2" link -o build/base.apk --manifest build/AndroidManifest.xml \
-    -I "$platform" --java build/generated --min-sdk-version 28 --target-sdk-version 35 --version-code 2 --version-name 1.1.0 build/resources.zip
+    -I "$platform" --java build/generated --min-sdk-version 28 --target-sdk-version 35 --version-code 3 --version-name 1.2.0 build/resources.zip
 java -jar "$tools_dir/ecj.jar" -8 -warn:none -bootclasspath "$platform" \
     -classpath "$build_tools/core-lambda-stubs.jar" -d build/classes \
     app/src/main/java/ru/loxylon/mlwatch/*.java build/generated/ru/loxylon/mlwatch/R.java
